@@ -181,9 +181,49 @@ export function publicUser(doc) {
   return user
 }
 
+function ticketReplies(doc, response) {
+  if (Array.isArray(doc.replies)) {
+    return doc.replies
+      .filter((item) => item && typeof item === 'object')
+      .map((item, index) => ({
+        id: String(item.id || `reply-${index}`),
+        author: item.author === 'admin' ? 'admin' : 'member',
+        authorName: String(item.authorName || (item.author === 'admin' ? 'Admin' : 'Member')),
+        body: String(item.body || ''),
+        createdAt: item.createdAt || null,
+      }))
+      .filter((item) => item.body)
+  }
+
+  // Tickets created before reply threads existed only stored the original
+  // message and the latest admin response. Show both as the starting thread.
+  const replies = []
+  if (doc.message) {
+    replies.push({
+      id: 'initial-message',
+      author: 'member',
+      authorName: String(doc.name || 'Member'),
+      body: String(doc.message),
+      createdAt: doc.createdAt || doc.date || null,
+    })
+  }
+  if (response) {
+    replies.push({
+      id: 'legacy-response',
+      author: 'admin',
+      authorName: 'Admin',
+      body: response,
+      createdAt: doc.respondedAt || doc.updatedAt || null,
+    })
+  }
+  return replies
+}
+
 export function publicTicket(doc) {
   if (!doc) return null
   const { _id, ...rest } = doc
+  const response = String(rest.response || '')
+  const replies = ticketReplies(rest, response)
   return {
     ...rest,
     id: String(_id),
@@ -191,7 +231,9 @@ export function publicTicket(doc) {
     subject: String(rest.subject || ''),
     message: String(rest.message || ''),
     status: ['Open', 'In Progress', 'Closed'].includes(rest.status) ? rest.status : 'Open',
-    response: String(rest.response || ''),
+    response,
+    replies,
+    lastReplyBy: replies.length ? replies[replies.length - 1].author : '',
     date: String(rest.date || String(rest.createdAt || '').slice(0, 10)),
   }
 }

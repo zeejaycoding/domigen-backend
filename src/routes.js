@@ -117,6 +117,36 @@ function notifyMember(req, userId, event, message) {
   emitToMember(req, userId, event, { message })
 }
 
+function ticketReply(author, authorName, body) {
+  return {
+    id: crypto.randomUUID(),
+    author,
+    authorName: String(authorName || (author === 'admin' ? 'Admin' : 'Member')).slice(0, 120),
+    body: String(body || '').trim().slice(0, 4000),
+    createdAt: new Date(),
+  }
+}
+
+// Keep the full thread on the ticket so older tickets gain a thread the first
+// time somebody replies, instead of losing their original message/response.
+async function appendTicketReply(existing, reply, extraPatch = {}) {
+  const replies = publicTicket(existing).replies || []
+  const patch = {
+    ...extraPatch,
+    replies: [...replies, reply],
+    updatedAt: new Date(),
+  }
+  await collections.tickets().updateOne({ _id: existing._id }, { $set: patch })
+  return publicTicket({ ...existing, ...patch })
+}
+
+function memberOwnsTicket(req, ticket) {
+  const sub = String(req.member?.sub || '')
+  if (sub && String(ticket.memberId || '') === sub) return true
+  const email = String(req.memberUser?.email || '').trim().toLowerCase()
+  return Boolean(email && String(ticket.email || '').trim().toLowerCase() === email)
+}
+
 function hashResetToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex')
 }
@@ -485,14 +515,16 @@ router.post('/member/tickets', requireMember, asyncRoute(async (req, res) => {
     })
   }
 
+  const memberName = String(req.memberUser.name || req.memberUser.username || 'Member').trim()
   const doc = {
     memberId: String(req.member.sub),
-    name: String(req.memberUser.name || req.memberUser.username || '').trim(),
+    name: memberName,
     email: String(req.memberUser.email || '').trim(),
     subject: cleanSubject,
     message: cleanMessage,
     status: 'Open',
     response: '',
+    replies: [ticketReply('member', memberName, cleanMessage)],
     date: new Date().toISOString().slice(0, 10),
     createdAt: new Date(),
   }
@@ -500,6 +532,30 @@ router.post('/member/tickets', requireMember, asyncRoute(async (req, res) => {
   await collections.tickets().insertOne(doc)
   await emitTickets(req)
   return res.status(201).json(publicTicket(doc))
+}))
+
+router.post('/member/tickets/:id/replies', requireMember, asyncRoute(async (req, res) => {
+  const existing = await findById(collections.tickets(), req.params.id)
+  if (!existing || !memberOwnsTicket(req, existing)) {
+    return res.status(404).json({ message: 'Ticket not found.' })
+  }
+  if (existing.status === 'Closed') {
+    return res.status(403).json({ message: 'This ticket is closed. Replies are disabled.' })
+  }
+
+  const body = String(req.body?.body ?? '').trim()
+  if (body.length < 2) return res.status(400).json({ message: 'Write a reply before sending it.' })
+  if (body.length > 4000) return res.status(400).json({ message: 'Keep your reply under 4000 characters.' })
+
+  const reply = ticketReply(
+    'member',
+    req.memberUser.name || req.memberUser.username || 'Member',
+    body,
+  )
+  const updated = await appendTicketReply(existing, reply)
+  await emitTickets(req)
+  emitToMember(req, existing.memberId || req.member.sub, 'ticket:updated', updated)
+  return res.status(201).json(updated)
 }))
 
 router.post('/auth/change-password', requireMember, asyncRoute(async (req, res) => {
@@ -755,24 +811,43 @@ router.patch('/admin/tickets/:id', requireAdmin, requireFullAdmin, asyncRoute(as
     }
     patch.status = status
   }
-  if (req.body?.response !== undefined) {
-    const response = String(req.body.response).trim()
-    if (response.length > 4000) {
-      return res.status(400).json({ message: 'Keep the response under 4000 characters.' })
-    }
-    patch.response = response
-    patch.respondedAt = new Date()
+
+  const hasResponse = req.body?.response !== undefined
+  const response = hasResponse ? String(req.body.response).trim() : ''
+  if (response.length > 4000) {
+    return res.status(400).json({ message: 'Keep the response under 4000 characters.' })
   }
-  if (!Object.keys(patch).length) {
+  if (
+    response
+    && existing.status === 'Closed'
+    && patch.status !== 'Open'
+    && patch.status !== 'In Progress'
+  ) {
+    return res.status(403).json({ message: 'Reopen this ticket before sending another reply.' })
+  }
+  if (!hasResponse && !Object.keys(patch).length) {
     return res.status(400).json({ message: 'There is nothing to update on this ticket.' })
   }
 
   if (patch.status === 'Closed') patch.closedAt = new Date()
   if (patch.status === 'Open' || patch.status === 'In Progress') patch.closedAt = null
-  patch.updatedAt = new Date()
 
-  await collections.tickets().updateOne({ _id: existing._id }, { $set: patch })
-  const updated = publicTicket({ ...existing, ...patch })
+  let updated
+  if (hasResponse && response) {
+    const reply = ticketReply('admin', 'Admin', response)
+    updated = await appendTicketReply(existing, reply, {
+      ...patch,
+      response,
+      respondedAt: new Date(),
+    })
+  } else {
+    const clearPatch = hasResponse
+      ? { ...patch, response: '', respondedAt: null, updatedAt: new Date() }
+      : { ...patch, updatedAt: new Date() }
+    await collections.tickets().updateOne({ _id: existing._id }, { $set: clearPatch })
+    updated = publicTicket({ ...existing, ...clearPatch })
+  }
+
   await emitTickets(req)
   emitToMember(req, existing.memberId, 'ticket:updated', updated)
   return res.json(updated)
