@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
+import { ObjectId } from 'mongodb'
 import { Router } from 'express'
 import { config } from './config.js'
 import {
@@ -9,7 +10,9 @@ import {
 } from './mailer.js'
 import { getDb, collections } from './db.js'
 import {
+  adminProduct,
   asyncRoute,
+  credentialFields,
   findById,
   isEmail,
   nextOrderId,
@@ -42,6 +45,7 @@ import {
 import {
   adminBootstrap,
   getSettings,
+  listAdminProducts,
   listPayments,
   listProducts,
   listTickets,
@@ -87,9 +91,10 @@ async function emitSettings(req) {
 }
 
 function findProductByKey(key) {
-  const clauses = [{ slug: String(key) }, { id: String(key) }]
+  const clauses = [{ slug: String(key) }, { id: String(key) }, { title: String(key) }]
   const numeric = Number(key)
   if (Number.isFinite(numeric)) clauses.push({ id: numeric })
+  if (ObjectId.isValid(String(key))) clauses.push({ _id: new ObjectId(String(key)) })
   return collections.products().findOne({ $or: clauses })
 }
 
@@ -194,7 +199,7 @@ router.get('/bootstrap', asyncRoute(async (_req, res) => {
 router.get('/admin/bootstrap', requireAdmin, asyncRoute(async (req, res) => {
   // Product-only admins never receive payments, users, tickets or a Stripe sync.
   if (scopeFromPayload(req.admin) === 'products') {
-    const [products, settings] = await Promise.all([listProducts(), getSettings()])
+    const [products, settings] = await Promise.all([listAdminProducts(), getSettings()])
     return res.json({ products, settings, paymentSync: null })
   }
 
@@ -226,7 +231,7 @@ router.post('/products', requireAdmin, asyncRoute(async (req, res) => {
   const product = normalizeProductInput(req.body, { id })
   await collections.products().insertOne(product)
   await emitProducts(req)
-  return res.status(201).json(publicProduct(product))
+  return res.status(201).json(adminProduct(product))
 }))
 
 router.put('/products/:id', requireAdmin, asyncRoute(async (req, res) => {
@@ -237,7 +242,15 @@ router.put('/products/:id', requireAdmin, asyncRoute(async (req, res) => {
   if (product.title.length < 3) return res.status(400).json({ message: 'Product title needs at least 3 characters.' })
   await collections.products().updateOne({ _id: existing._id }, { $set: product })
   await emitProducts(req)
-  return res.json(publicProduct({ ...existing, ...product }))
+  return res.json(adminProduct({ ...existing, ...product }))
+}))
+
+// Admin-only read so the product form can prefill secrets without exposing
+// them through the public catalogue, bootstrap, or socket broadcasts.
+router.get('/admin/products/:id/credentials', requireAdmin, asyncRoute(async (req, res) => {
+  const product = await findById(collections.products(), req.params.id)
+  if (!product) return res.status(404).json({ message: 'Product not found.' })
+  return res.json({ credentials: credentialFields(product.credentials) })
 }))
 
 router.delete('/products/:id', requireAdmin, asyncRoute(async (req, res) => {
@@ -479,6 +492,36 @@ router.get('/member/applications', requireMember, asyncRoute(async (req, res) =>
     .toArray()
 
   return res.json(docs.map(publicPayment))
+}))
+
+// Credentials are gated by an actual purchase of this product. Matching by
+// member id (Stripe) or buyer email (free orders) covers both order types.
+router.get('/member/products/:key/credentials', requireMember, asyncRoute(async (req, res) => {
+  const product = await findProductByKey(req.params.key)
+  if (!product) return res.status(404).json({ message: 'Product not found.' })
+
+  const ownerClauses = []
+  const sub = String(req.member?.sub || '')
+  if (sub) ownerClauses.push({ memberId: sub })
+  const email = String(req.memberUser?.email || '').trim()
+  if (email) ownerClauses.push({ customer: exactTextMatch(email) })
+  if (!ownerClauses.length) {
+    return res.status(403).json({ message: 'Sign in again to view your credentials.' })
+  }
+
+  const purchase = await collections.payments().findOne({
+    productId: product._id,
+    $or: ownerClauses,
+  })
+  if (!purchase) {
+    return res.status(403).json({ message: 'This product is not in your orders.' })
+  }
+
+  return res.json({
+    product: String(product.title || ''),
+    recipient: email,
+    credentials: credentialFields(product.credentials),
+  })
 }))
 
 router.get('/member/tickets', requireMember, asyncRoute(async (req, res) => {

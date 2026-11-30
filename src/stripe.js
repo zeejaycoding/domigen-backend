@@ -102,6 +102,7 @@ function sessionSummary(session) {
     cardBrand: '',
     cardLast4: '',
     paymentIntentId: '',
+    productId: String(session?.metadata?.productId || session?.client_reference_id || ''),
   }
 }
 
@@ -268,6 +269,7 @@ export async function recordStripeSession(session, req) {
 
   const info = await readStripePayment(session)
   info.productId = String(session.metadata?.productId || session.client_reference_id || '')
+  info.summary.productId = info.productId
   const existing = await collections.payments().findOne({
     stripeSessionId: info.details.stripeSessionId,
   })

@@ -1,10 +1,49 @@
 import { ObjectId } from 'mongodb'
 import { collections } from './db.js'
 
+const LOGO_URL = '/images/main%20logo.jpeg?v=20261130'
+
 export const DEFAULT_SETTINGS = {
   name: 'DOMIGEN',
   tagline: 'Gaming . accounts . tools',
-  logo: '/images/domigen-logo.jpeg',
+  logo: LOGO_URL,
+}
+
+// Product credentials are never included in public product payloads or socket
+// broadcasts. Only these known keys are copied in/out of storage.
+const CREDENTIAL_FIELDS = [
+  'accountLogin',
+  'accountPassword',
+  'emailProvider',
+  'emailLogin',
+  'emailPassword',
+]
+
+export function credentialFields(value) {
+  const source = value && typeof value === 'object' ? value : {}
+  return CREDENTIAL_FIELDS.reduce((fields, key) => {
+    fields[key] = String(source[key] ?? '').trim().slice(0, 500)
+    return fields
+  }, {})
+}
+
+export function hasCredentials(value) {
+  return Object.values(credentialFields(value)).some(Boolean)
+}
+
+// Only keys actually present in the incoming object are changed. This lets the
+// admin form send a blank password meaning "keep the current one".
+function mergeCredentials(incoming, existing) {
+  const source = incoming && typeof incoming === 'object' ? incoming : {}
+  return CREDENTIAL_FIELDS.reduce((fields, key) => {
+    const provided = Object.prototype.hasOwnProperty.call(source, key)
+      && source[key] !== undefined
+      && source[key] !== null
+    fields[key] = provided
+      ? String(source[key]).trim().slice(0, 500)
+      : String(existing?.[key] ?? '').trim().slice(0, 500)
+    return fields
+  }, {})
 }
 
 export function isEmail(value) {
@@ -71,8 +110,11 @@ export async function nextOrderId() {
 
 export function publicProduct(doc) {
   if (!doc) return null
-  const { _id, passwordHash, ...rest } = doc
+  const { _id, passwordHash, credentials, ...rest } = doc
   const product = { ...rest }
+  // Credentials are delivered only by the purchase-gated member endpoint.
+  // A boolean lets admin/product lists show whether a set is configured.
+  product.hasCredentials = hasCredentials(credentials)
   product.id = publicId(doc)
   product.images = Array.isArray(product.images) ? product.images.filter(Boolean) : []
   if (!product.images.length && product.image) product.images = [product.image]
@@ -90,6 +132,14 @@ export function publicProduct(doc) {
   )
   product.latest = Boolean(product.latest || product.badge === 'New')
   product.slug = product.slug || `${product.id}-${slugify(product.title)}`
+  return product
+}
+
+/** Admin-only product view: public fields plus the editable credential set. */
+export function adminProduct(doc) {
+  const product = publicProduct(doc)
+  if (!product) return null
+  product.credentials = credentialFields(doc?.credentials)
   return product
 }
 
@@ -129,6 +179,9 @@ export function normalizeProductInput(body = {}, existing = {}) {
     features: Array.isArray(body.features)
       ? body.features.filter((item) => typeof item === 'string' && item)
       : existing.features || [],
+    // Empty strings clear a field; omitted keys keep the previously saved
+    // value (the admin form leaves passwords blank when editing).
+    credentials: mergeCredentials(body.credentials, existing.credentials),
     // Sales count is managed by checkout, never by the product form.
     sold: Math.max(0, asNumber(existing.sold, 0)),
   }
@@ -243,7 +296,7 @@ export function publicSettings(doc) {
     ...DEFAULT_SETTINGS,
     name: String(doc?.name ?? DEFAULT_SETTINGS.name).slice(0, 60),
     tagline: String(doc?.tagline ?? DEFAULT_SETTINGS.tagline).slice(0, 80),
-    logo: typeof doc?.logo === 'string' && doc.logo ? doc.logo : DEFAULT_SETTINGS.logo,
+    logo: DEFAULT_SETTINGS.logo,
   }
 }
 
@@ -251,7 +304,7 @@ export function sanitizeSettings(body = {}) {
   return {
     name: String(body.name ?? DEFAULT_SETTINGS.name).trim().slice(0, 60) || DEFAULT_SETTINGS.name,
     tagline: String(body.tagline ?? DEFAULT_SETTINGS.tagline).trim().slice(0, 80) || DEFAULT_SETTINGS.tagline,
-    logo: typeof body.logo === 'string' && body.logo ? body.logo : DEFAULT_SETTINGS.logo,
+    logo: DEFAULT_SETTINGS.logo,
   }
 }
 

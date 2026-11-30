@@ -1,5 +1,6 @@
 import { collections } from './db.js'
 import {
+  adminProduct,
   DEFAULT_SETTINGS,
   publicPayment,
   publicProduct,
@@ -11,6 +12,12 @@ import {
 export async function listProducts() {
   const docs = await collections.products().find({}).sort({ _id: 1 }).toArray()
   return docs.map(publicProduct)
+}
+
+/** Admin catalogue: includes credentials that publicProduct strips out. */
+export async function listAdminProducts() {
+  const docs = await collections.products().find({}).sort({ _id: 1 }).toArray()
+  return docs.map(adminProduct)
 }
 
 export async function listPayments() {
@@ -47,7 +54,7 @@ export async function publicBootstrap() {
 
 export async function adminBootstrap() {
   const [products, payments, users, tickets, settings] = await Promise.all([
-    listProducts(),
+    listAdminProducts(),
     listPayments(),
     listUsers(),
     listTickets(),
