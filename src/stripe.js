@@ -45,6 +45,21 @@ async function emitPaymentUpdates(req) {
   io.emit('products', await listProducts())
 }
 
+function checkoutBaseUrl(req) {
+  const raw = String(req?.headers?.origin || req?.headers?.referer || '').trim()
+  if (raw) {
+    try {
+      const origin = new URL(raw).origin
+      if (config.allowAllOrigins || config.allowedOrigins.includes(origin)) {
+        return origin
+      }
+    } catch {
+      /* Malformed Origin/Referer falls back to FRONTEND_URL. */
+    }
+  }
+  return config.frontendUrl
+}
+
 export async function createCheckoutSession({ product, member, req }) {
   if (!stripe) {
     throw new Error('Online payments are not configured. Please contact support.')
@@ -55,7 +70,12 @@ export async function createCheckoutSession({ product, member, req }) {
     throw new Error('This product has no valid price for online payment.')
   }
 
-  const successUrl = `${config.frontendUrl}${config.checkoutSuccessPath}`
+  // Keep the checkout on the site that started it: a local run returns to
+  // localhost even if FRONTEND_URL points at production, and the deployed site
+  // returns to production. Only known origins are honoured.
+  const baseUrl = checkoutBaseUrl(req)
+
+  const successUrl = `${baseUrl}${config.checkoutSuccessPath}`
     + `${config.checkoutSuccessPath.includes('?') ? '&' : '?'}session_id={CHECKOUT_SESSION_ID}`
 
   const session = await stripe.checkout.sessions.create({
@@ -85,7 +105,7 @@ export async function createCheckoutSession({ product, member, req }) {
       memberId: String(member?.sub || ''),
     },
     success_url: successUrl,
-    cancel_url: `${config.frontendUrl}${config.checkoutCancelPath}`,
+    cancel_url: `${baseUrl}${config.checkoutCancelPath}`,
   })
 
   // No local order is written here. The admin only gets a record after Stripe

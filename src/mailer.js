@@ -152,6 +152,27 @@ function formatAmount(amount, currency) {
   }
 }
 
+function formatOrderDate(value) {
+  if (!value) return ''
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) return String(value)
+  return parsed.toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
+function formatCard(brand, last4) {
+  const raw = String(brand || '').trim()
+  if (!raw || !last4) return ''
+  const name = raw.toLowerCase() === 'amex'
+    ? 'American Express'
+    : raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase()
+  return `${name} •••• ${last4}`
+}
+
 /**
  * Owner notification for a completed purchase. Sent to config.orderNotifyEmail
  * for both Stripe and free orders; failures are logged by the caller.
@@ -164,51 +185,90 @@ export async function sendPurchaseNotificationEmail({ order }) {
   const amount = formatAmount(order?.amount, order?.currency)
   const method = String(order?.method ?? '')
   const status = String(order?.status ?? '')
-  const date = String(order?.date ?? '')
-  const cardBrand = String(order?.cardBrand || order?.stripeCardBrand || '')
-  const cardLast4 = String(order?.cardLast4 || order?.stripeCardLast4 || '')
+  const date = formatOrderDate(order?.date || order?.stripeCreated)
+  const card = formatCard(
+    order?.cardBrand || order?.stripeCardBrand,
+    order?.cardLast4 || order?.stripeCardLast4,
+  )
   const stripeSessionId = String(order?.stripeSessionId ?? '')
-  const source = String(order?.source ?? '')
-  const card = cardBrand && cardLast4 ? `${cardBrand} •••• ${cardLast4}` : ''
+  const rawSource = String(order?.source ?? '')
+  const source = rawSource === 'stripe'
+    ? 'Stripe checkout'
+    : rawSource === 'free-order'
+      ? 'Free claim'
+      : rawSource
 
   const rows = [
-    ['Order ID', id],
+    ['Order', id],
+    ['Date', date],
     ['Customer', customer],
-    ['Product', product],
-    ['Amount', amount],
     ['Payment method', method],
     ['Card', card],
     ['Status', status],
-    ['Date', date],
     ['Source', source],
-    ['Stripe session', stripeSessionId],
+    ['Payment reference', stripeSessionId],
   ].filter(([, value]) => value)
 
   const text = [
-    `New purchase on ${site}`,
+    `New order on ${site}`,
+    '',
+    product || 'Purchase',
+    amount,
     '',
     ...rows.map(([label, value]) => `${label}: ${value}`),
     '',
-    'This is an automated purchase notification.',
+    `This is an automated order notification from ${site}.`,
   ].join('\n')
 
-  const html = `
-    <h2 style="margin:0 0 12px">New purchase on ${escapeHtml(site)}</h2>
-    <table cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px">
-      ${rows.map(([label, value]) => `
-        <tr>
-          <td style="border-bottom:1px solid #eee;color:#666;white-space:nowrap">${escapeHtml(label)}</td>
-          <td style="border-bottom:1px solid #eee;color:#111">${escapeHtml(value)}</td>
-        </tr>
-      `).join('')}
+  const html = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>New order</title>
+  </head>
+  <body style="margin:0;padding:0;background:#f4f7fb;font-family:Arial,Helvetica,sans-serif;color:#1a2433">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f7fb;padding:24px 12px">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e3e9f2;border-radius:10px;overflow:hidden">
+            <tr>
+              <td style="background:#0b1220;padding:22px 28px">
+                <div style="color:#ffffff;font-size:18px;font-weight:bold;letter-spacing:0.5px">${escapeHtml(site)}</div>
+                <div style="color:#93b4cc;font-size:12px;margin-top:4px">New purchase notification</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:28px">
+                <p style="margin:0 0 8px;color:#5b6b80;font-size:13px;text-transform:uppercase;letter-spacing:0.6px">New order received</p>
+                <h1 style="margin:0 0 10px;font-size:22px;line-height:1.3;color:#111a29">${escapeHtml(product || 'Purchase')}</h1>
+                <div style="display:inline-block;background:#e8f6fd;color:#0384bb;font-size:24px;font-weight:bold;padding:8px 14px;border-radius:8px;margin-bottom:22px">${escapeHtml(amount)}</div>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:14px">
+                  ${rows.map(([label, value]) => `
+                    <tr>
+                      <td style="padding:10px 0;border-top:1px solid #eef2f7;color:#6b7a8d;white-space:nowrap;vertical-align:top;width:150px">${escapeHtml(label)}</td>
+                      <td style="padding:10px 0;border-top:1px solid #eef2f7;color:#111a29;word-break:break-word">${escapeHtml(value)}</td>
+                    </tr>
+                  `).join('')}
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="background:#f7f9fc;border-top:1px solid #e3e9f2;padding:16px 28px;color:#8a97a8;font-size:12px;line-height:1.5">
+                Automated order notification from ${escapeHtml(site)}. Please do not reply to this email.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
     </table>
-    <p style="color:#666;font-size:12px;margin-top:16px">This is an automated purchase notification.</p>
-  `
+  </body>
+</html>`
 
   await sendMail({
     to: config.orderNotifyEmail,
     siteName: site,
-    subject: `New purchase: ${product || id}`,
+    subject: product ? `New order: ${product}` : `New order ${id}`.trim(),
     text,
     html,
   })
