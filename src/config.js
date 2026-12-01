@@ -38,6 +38,9 @@ export const config = {
   sendgridApiKey: process.env.SENDGRID_API_KEY || '',
   // SendGrid requires a sender identity verified in your SendGrid account.
   emailFrom: process.env.SENDGRID_FROM || process.env.EMAIL_FROM || process.env.SMTP_FROM || process.env.SMTP_USER || '',
+  // Every completed purchase sends its details to this address. Override with
+  // ORDER_NOTIFY_EMAIL when the owner mailbox changes.
+  orderNotifyEmail: process.env.ORDER_NOTIFY_EMAIL || 'zahabjahangir27@gmail.com',
   verifyTokenTtlMinutes: Number(process.env.EMAIL_VERIFY_TTL_MINUTES || 60),
 }
 

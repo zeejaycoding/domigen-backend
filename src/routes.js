@@ -6,6 +6,7 @@ import { config } from './config.js'
 import {
   emailConfigured,
   sendPasswordResetEmail,
+  sendPurchaseNotificationEmail,
   sendVerificationEmail,
 } from './mailer.js'
 import { getDb, collections } from './db.js'
@@ -787,6 +788,11 @@ router.post('/payments', requireMember, asyncRoute(async (req, res) => {
   await collections.products().updateOne({ _id: product._id }, { $inc: { sold: 1 } })
   await emitProducts(req)
   await emitPayments(req)
+  if (config.orderNotifyEmail) {
+    sendPurchaseNotificationEmail({ order: doc }).catch((error) => {
+      console.error('Purchase notification email failed:', error)
+    })
+  }
   return res.status(201).json(publicPayment(doc))
 }))
 

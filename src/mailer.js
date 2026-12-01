@@ -141,3 +141,75 @@ export async function sendVerificationEmail({ to, name, token }) {
     `,
   })
 }
+
+function formatAmount(amount, currency) {
+  const value = Number(amount) || 0
+  const code = String(currency || 'USD').toUpperCase()
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).format(value)
+  } catch {
+    return `${code} ${value.toFixed(2)}`
+  }
+}
+
+/**
+ * Owner notification for a completed purchase. Sent to config.orderNotifyEmail
+ * for both Stripe and free orders; failures are logged by the caller.
+ */
+export async function sendPurchaseNotificationEmail({ order }) {
+  const site = await siteName()
+  const id = String(order?.id ?? '')
+  const customer = String(order?.customer ?? '')
+  const product = String(order?.product ?? '')
+  const amount = formatAmount(order?.amount, order?.currency)
+  const method = String(order?.method ?? '')
+  const status = String(order?.status ?? '')
+  const date = String(order?.date ?? '')
+  const cardBrand = String(order?.cardBrand || order?.stripeCardBrand || '')
+  const cardLast4 = String(order?.cardLast4 || order?.stripeCardLast4 || '')
+  const stripeSessionId = String(order?.stripeSessionId ?? '')
+  const source = String(order?.source ?? '')
+  const card = cardBrand && cardLast4 ? `${cardBrand} •••• ${cardLast4}` : ''
+
+  const rows = [
+    ['Order ID', id],
+    ['Customer', customer],
+    ['Product', product],
+    ['Amount', amount],
+    ['Payment method', method],
+    ['Card', card],
+    ['Status', status],
+    ['Date', date],
+    ['Source', source],
+    ['Stripe session', stripeSessionId],
+  ].filter(([, value]) => value)
+
+  const text = [
+    `New purchase on ${site}`,
+    '',
+    ...rows.map(([label, value]) => `${label}: ${value}`),
+    '',
+    'This is an automated purchase notification.',
+  ].join('\n')
+
+  const html = `
+    <h2 style="margin:0 0 12px">New purchase on ${escapeHtml(site)}</h2>
+    <table cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px">
+      ${rows.map(([label, value]) => `
+        <tr>
+          <td style="border-bottom:1px solid #eee;color:#666;white-space:nowrap">${escapeHtml(label)}</td>
+          <td style="border-bottom:1px solid #eee;color:#111">${escapeHtml(value)}</td>
+        </tr>
+      `).join('')}
+    </table>
+    <p style="color:#666;font-size:12px;margin-top:16px">This is an automated purchase notification.</p>
+  `
+
+  await sendMail({
+    to: config.orderNotifyEmail,
+    siteName: site,
+    subject: `New purchase: ${product || id}`,
+    text,
+    html,
+  })
+}

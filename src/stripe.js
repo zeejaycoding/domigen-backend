@@ -2,9 +2,23 @@ import Stripe from 'stripe'
 import { config } from './config.js'
 import { collections } from './db.js'
 import { findById, nextOrderId } from './helpers.js'
+import { sendPurchaseNotificationEmail } from './mailer.js'
 import { listPayments, listProducts } from './repository.js'
 
 const stripe = config.stripeSecretKey ? new Stripe(config.stripeSecretKey) : null
+
+// Backfills (for example the first admin sync) can replay old Stripe sessions.
+// Only notify for purchases completed recently, so those old orders stay quiet.
+const NOTIFY_WINDOW_MS = 24 * 60 * 60 * 1000
+
+function notifyCompletedPurchase(order) {
+  if (!config.orderNotifyEmail) return
+  const created = order.stripeCreated ? new Date(order.stripeCreated).getTime() : NaN
+  if (Number.isFinite(created) && Date.now() - created > NOTIFY_WINDOW_MS) return
+  sendPurchaseNotificationEmail({ order }).catch((error) => {
+    console.error('Purchase notification email failed:', error)
+  })
+}
 
 export function paymentsEnabled() {
   return Boolean(stripe && config.stripePublishableKey)
@@ -314,6 +328,7 @@ export async function recordStripeSession(session, req) {
   }
 
   await emitPaymentUpdates(req)
+  notifyCompletedPurchase(doc)
   return { ...info.summary, recorded: true, changed: true, counted }
 }
 
